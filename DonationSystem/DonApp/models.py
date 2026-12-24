@@ -54,8 +54,11 @@ class Campaign(models.Model):
 
     def clean(self):
         # Date Validation
-        if (self.start_date > self.end_date) or \
-                self.start_date < datetime.date.today() or \
+        if self.start_date is None or self.end_date is None:
+            return  # The form already reports missing or invalid dates.
+        # A campaign that has already started must stay editable.
+        starts_in_past = self.pk is None and self.start_date < datetime.date.today()
+        if (self.start_date > self.end_date) or starts_in_past or \
                 self.end_date < datetime.date.today() + datetime.timedelta(1):
             raise ValidationError("Enter valid start and end dates.")
 
