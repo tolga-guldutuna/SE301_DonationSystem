@@ -1,6 +1,8 @@
+from functools import wraps
+
 from django.shortcuts import render
 
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.template import loader
 from .models import Campaign, NGOUser, ItemDonation, Item
 from .forms import UserRegistrationForm, DonatorUserForm, NGOUserForm,\
@@ -8,9 +10,27 @@ from .forms import UserRegistrationForm, DonatorUserForm, NGOUserForm,\
 from django.shortcuts import render, redirect, get_object_or_404
 from django.views.generic import TemplateView
 from django.contrib.auth import login
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.forms import inlineformset_factory
 
 # Create your views here.
+
+def role_required(profile):
+    """Allow only logged-in users that have the given profile."""
+    def decorator(view):
+        @login_required
+        @wraps(view)
+        def wrapped(request, *args, **kwargs):
+            if not hasattr(request.user, profile):
+                raise PermissionDenied
+            return view(request, *args, **kwargs)
+        return wrapped
+    return decorator
+
+
+ngo_required = role_required('ngo_user')
+donator_required = role_required('donator_user')
 
 def view_campaigns(request):
 
@@ -25,7 +45,7 @@ def view_campaigns(request):
 
 def view_campaign_detail(request, pk):
 
-    campaign = Campaign.objects.get(pk=pk)
+    campaign = get_object_or_404(Campaign, pk=pk)
     latest_money_donations = campaign.campaign_money_donations.order_by('-timestamp')[:5]
     latest_item_donations = campaign.campaign_item_donations.order_by('-timestamp')[:5]
 
@@ -50,7 +70,7 @@ def view_ngos(request):
 
 def view_ngo_detail(request, pk):
 
-    ngo = NGOUser.objects.get(pk=pk)
+    ngo = get_object_or_404(NGOUser, pk=pk)
 
     context = {'ngo': ngo}
 
@@ -126,70 +146,50 @@ def registerNGO(request):
     } )
 
 
+@login_required
 def view_profile(request):
     context = {'user': request.user}
 
     return render(request, 'DonApp/account/view_profile.html', context)
 
 
+@login_required
 def edit_profile(request):
-    ngo_form = None
-    if request.method == 'POST':
-        form = EditProfileForm(request.POST, instance=request.user)
+    ngo = getattr(request.user, 'ngo_user', None)
+    data = request.POST if request.method == 'POST' else None
+    form = EditProfileForm(data, instance=request.user)
+    ngo_form = NGOUserForm(data, instance=ngo) if ngo else None
 
-        if hasattr(request.user,'ngo_user'):
-            ngo_form =NGOUserForm(request.POST, instance=request.user.ngo_user)
+    if data is not None and form.is_valid() and (ngo_form is None or ngo_form.is_valid()):
+        form.save()
+        if ngo_form:
+            ngo_form.save()
+        return redirect('view_profile')
 
-        if form.is_valid() and hasattr(request.user,'ngo_user'):
-            if ngo_form.is_valid():
-                form.save()
-                ngo_form.save()
-                return redirect('/profile')
-            else:
-                form.save()
-                return redirect('/profile')
-        else:
-            form.save()
-
-            return redirect('/profile')
-
-    else:
-        form = EditProfileForm(instance=request.user)
-        if hasattr(request.user, 'ngo_user'):
-            ngo_form =NGOUserForm(instance=request.user.ngo_user)
-
-        context = {'form': form, 'ngo_form': ngo_form}
-        return render(request, 'DonApp/account/edit_profile.html', context)
+    context = {'form': form, 'ngo_form': ngo_form}
+    return render(request, 'DonApp/account/edit_profile.html', context)
 
 
-
-
+@ngo_required
 def edit_my_campaign(request):
-    pass
+    # The campaign list posts "pk" to open the form. The form posts "campaign_pk" to save it.
+    save = 'campaign_pk' in request.POST
+    pk = request.POST.get('campaign_pk' if save else 'pk', '')
+    if not pk.isdigit():
+        raise Http404
+    campaign = get_object_or_404(request.user.ngo_user.campaigns, pk=pk)
+    form = CampaignForm(request.POST if save else None, instance=campaign)
 
-    campaign = None
-    if request.method == 'POST' and not request.POST.get("pk"):
-        #campaign = get_object_or_404(Campaign, pk=request.POST.get("pk"))
-        form = CampaignForm(request.POST, instance=campaign)
-
-        if form.is_valid():
-
-            campaign = form.save(commit=False)
-            campaign.creator = request.user.ngo_user
-            campaign.save()
-
-    else:
-        #campaign = get_object_or_404(Campaign, pk=request.POST.get("pk"))
-        campaign = request.user.ngo_user.campaigns.get(pk=request.POST.get("pk"))
-        print("id ", campaign.id )
-        form = CampaignForm(instance=campaign)
-
+    if save and form.is_valid():
+        form.save()
+        return redirect('my_campaigns')
 
     context = {'form': form, 'campaign': campaign}
 
     return render(request, 'DonApp/edit_my_campaign.html', context)
 
 
+@ngo_required
 def my_campaigns(request):
 
     my_campaigns = request.user.ngo_user.campaigns.all()
@@ -207,6 +207,7 @@ def index(request):
     return render(request, 'DonApp/index.html', context)
 
 
+@ngo_required
 def create_campaign(request):
 
 
@@ -227,6 +228,7 @@ def create_campaign(request):
         'campaign_form':campaign_form})
 
 
+@ngo_required
 def view_received_donations(request):
 
     received_donations = request.user.ngo_user.received_money_donations.all
@@ -239,6 +241,7 @@ def view_received_donations(request):
 
     return render(request,'DonApp/my_received_donations.html', context)
 
+@donator_required
 def view_my_donations(request):
 
     money_donations = request.user.donator_user.money_donations.all
@@ -249,6 +252,7 @@ def view_my_donations(request):
 
     return render(request, 'DonApp/my_donations.html', context)
 
+@donator_required
 def money_donation(request, pk):
 
     campaign = get_object_or_404(Campaign, pk=pk)
@@ -270,6 +274,7 @@ def money_donation(request, pk):
     return render(request, 'DonApp/money_donation.html', {
         'donation_form':donation_form})
 
+@donator_required
 def ngo_money_donation(request, pk):
 
     ngo = get_object_or_404(NGOUser, pk=pk)
@@ -296,6 +301,7 @@ def code_gen():
     return ''.join(random.choice('0123456789ABCDEF') for i in range(16))
 
 
+@donator_required
 def item_donation(request, pk):
 
     item_donation = None
@@ -341,8 +347,7 @@ class IndexView(TemplateView):
 
     def post(self, request):
         form = IndexForm(request.POST)
-        if form.is_valid():
-            text = form.cleaned_data['post']
+        text = form.cleaned_data['post'] if form.is_valid() else ''
 
         context = {'form': form, 'text': text}
         return render(request, self.template_name, context)

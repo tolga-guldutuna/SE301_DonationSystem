@@ -9,7 +9,7 @@
         <h1>{{ campaign.campaign_name }}</h1>
         <form method="post">
             {{ form.as_p }}
-            {{ ngo_form.as_p }}
+            <input type="hidden" name="campaign_pk" value="{{ campaign.pk }}">
             {% csrf_token %}
             <button type="submit">Submit</button>
         </form>
